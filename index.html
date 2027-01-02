@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>Báo cáo Đối soát SCM</title>
+<style>
+  :root { --bg:#f3f5f9; --card:#ffffff; --text:#1d2433; --muted:#667085; --line:#d0d5dd; --accent:#1f6feb; --err:#c4320a; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#0f141c; --card:#171e29; --text:#e6e9ef; --muted:#98a2b3; --line:#2c3646; --accent:#4c8dff; --err:#ff8a65; }
+  }
+  * { box-sizing:border-box; }
+  body { margin:0; min-height:100vh; display:flex; align-items:center; justify-content:center; padding:16px;
+         background:var(--bg); color:var(--text); font:15px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; }
+  .card { width:100%; max-width:380px; background:var(--card); border:1px solid var(--line); border-radius:14px; padding:28px 24px; }
+  h1 { font-size:20px; margin:0 0 4px; }
+  p.sub { margin:0 0 20px; color:var(--muted); font-size:14px; }
+  label { display:block; font-size:13px; font-weight:600; margin-bottom:6px; }
+  input { width:100%; padding:11px 12px; font-size:16px; border-radius:9px; border:1px solid var(--line); background:transparent; color:var(--text); }
+  input:focus { outline:2px solid var(--accent); outline-offset:1px; }
+  button { width:100%; margin-top:14px; padding:11px; font-size:15px; font-weight:600; border:0; border-radius:9px; background:var(--accent); color:#fff; cursor:pointer; }
+  button:disabled { opacity:.6; cursor:wait; }
+  #msg { min-height:22px; margin-top:12px; font-size:14px; color:var(--muted); }
+  #msg.err { color:var(--err); }
+  .hidden { display:none; }
+</style>
+</head>
+<body>
+<main class="card">
+  <h1>🔒 Báo cáo Đối soát SCM</h1>
+  <p class="sub">Nhập mật khẩu để xem báo cáo.</p>
+  <form id="f" class="hidden" autocomplete="on">
+    <input type="text" name="username" value="scm" autocomplete="username" class="hidden" aria-hidden="true" tabindex="-1">
+    <label for="pw">Mật khẩu</label>
+    <input id="pw" type="password" autocomplete="current-password" required>
+    <button id="btn" type="submit">Xem báo cáo</button>
+  </form>
+  <button id="retry" type="button" class="hidden">Thử lại</button>
+  <div id="msg">Đang tải...</div>
+</main>
+<script>
+(function () {
+  var DB = 'scm-web-lock', ST = 'k';
+  var f = document.getElementById('f'), pw = document.getElementById('pw'), btn = document.getElementById('btn');
+  var msg = document.getElementById('msg'), retry = document.getElementById('retry');
+  function say(t, err) { msg.textContent = t; msg.className = err ? 'err' : ''; }
+  function b64(s) { var b = atob(s), u = new Uint8Array(b.length); for (var i = 0; i < b.length; i++) u[i] = b.charCodeAt(i); return u; }
+  function db() { return new Promise(function (ok, no) { var r = indexedDB.open(DB, 1); r.onupgradeneeded = function () { r.result.createObjectStore(ST); }; r.onsuccess = function () { ok(r.result); }; r.onerror = function () { no(r.error); }; }); }
+  function idb(mode, fn) { return db().then(function (d) { return new Promise(function (ok, no) { var t = d.transaction(ST, mode), q = fn(t.objectStore(ST)); t.oncomplete = function () { ok(q && q.result); }; t.onerror = function () { no(t.error); }; }); }); }
+  function getKey() { return idb('readonly', function (s) { return s.get('key'); }).catch(function () { return null; }); }
+  function waitController(ms) {
+    if (navigator.serviceWorker.controller) return Promise.resolve(true);
+    return new Promise(function (ok) {
+      var done = false;
+      navigator.serviceWorker.addEventListener('controllerchange', function () { if (!done) { done = true; ok(true); } });
+      setTimeout(function () { if (!done) { done = true; ok(!!navigator.serviceWorker.controller); } }, ms);
+    });
+  }
+  function reloadOnce() {
+    var n = +(sessionStorage.getItem('scm_reload') || 0);
+    if (n >= 2) { sessionStorage.removeItem('scm_reload'); return false; }
+    sessionStorage.setItem('scm_reload', n + 1); location.reload(); return true;
+  }
+  function showForm() { f.classList.remove('hidden'); say(''); pw.focus(); }
+
+  if (!('serviceWorker' in navigator) || !window.isSecureContext || !window.crypto || !crypto.subtle || !window.indexedDB) {
+    say('Trình duyệt này không hỗ trợ. Hãy mở bằng Chrome, Edge hoặc Safari (không dùng chế độ ẩn danh của Firefox).', true);
+    return;
+  }
+
+  var ready = navigator.serviceWorker.register('sw.js', { scope: './', updateViaCache: 'none' });
+
+  ready.then(function () { return getKey(); }).then(function (key) {
+    if (!key) { sessionStorage.removeItem('scm_reload'); showForm(); return; }
+    if (navigator.serviceWorker.controller) {
+      // Có khóa, đã có người gác cổng nhưng vẫn ra trang này => mạng lỗi khi tải báo cáo
+      say('Không tải được báo cáo. Kiểm tra mạng rồi bấm Thử lại.', true);
+      retry.classList.remove('hidden');
+      return;
+    }
+    return waitController(2000).then(function () { if (!reloadOnce()) showForm(); });
+  }).catch(function (e) { say('Lỗi khởi động: ' + (e && e.message || e), true); });
+
+  retry.onclick = function () { location.reload(); };
+
+  f.addEventListener('submit', function (ev) {
+    ev.preventDefault();
+    btn.disabled = true; say('Đang kiểm tra mật khẩu...');
+    var meta;
+    fetch('enc_meta.json?t=' + Date.now(), { cache: 'no-store' })
+      .then(function (r) { if (!r.ok) throw new Error('Không tải được cấu hình (' + r.status + ')'); return r.json(); })
+      .then(function (m) {
+        meta = m;
+        var raw = new TextEncoder().encode(pw.value.normalize('NFC'));
+        return crypto.subtle.importKey('raw', raw, 'PBKDF2', false, ['deriveKey']);
+      })
+      .then(function (base) {
+        return crypto.subtle.deriveKey({ name: 'PBKDF2', salt: b64(meta.salt), iterations: meta.iter, hash: 'SHA-256' },
+          base, { name: 'AES-GCM', length: 256 }, false, ['decrypt']);
+      })
+      .then(function (key) {
+        var c = b64(meta.check);
+        return crypto.subtle.decrypt({ name: 'AES-GCM', iv: c.slice(0, 12) }, key, c.slice(12))
+          .then(function () { return key; }, function () { throw new Error('WRONG'); });
+      })
+      .then(function (key) { return idb('readwrite', function (s) { return s.put(key, 'key'); }); })
+      .then(function () { say('Đang mở báo cáo...'); return ready; })
+      .then(function () { return navigator.serviceWorker.ready; })
+      .then(function () { return waitController(5000); })
+      .then(function () { sessionStorage.removeItem('scm_reload'); location.reload(); })
+      .catch(function (e) {
+        btn.disabled = false;
+        if (e && e.message === 'WRONG') { say('Sai mật khẩu.', true); pw.select(); }
+        else say('Lỗi: ' + (e && e.message || e), true);
+      });
+  });
+})();
+</script>
+</body>
+</html>
